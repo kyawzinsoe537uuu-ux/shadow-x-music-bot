@@ -23,6 +23,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "8349423592:AAHxNiJdEIUIKjBy5N5hvP8Rd3OM
 OWNER_ID = int(os.environ.get("OWNER_ID", "8798123736"))
 MAX_FILE_MB = 300
 DATA_FILE = "bot_data.json"
+COOKIE_FILE = "cookies.txt"
 
 app = Client(
     "shadow_x_2gb_bot",
@@ -148,6 +149,9 @@ def _get_search_candidates(raw_query: str):
         "extract_flat": True,
         "noplaylist": True,
     }
+    if os.path.exists(COOKIE_FILE):
+        search_opts["cookiefile"] = COOKIE_FILE
+
     try:
         with yt_dlp.YoutubeDL(search_opts) as ydl:
             res = ydl.extract_info(f"ytsearch2:{raw_query}", download=False)
@@ -198,6 +202,8 @@ def fetch_audio(query_or_url: str, out_dir: str):
                     "concurrent_fragment_downloads": 8,
                     "geo_bypass": True,
                 }
+                if os.path.exists(COOKIE_FILE):
+                    opts["cookiefile"] = COOKIE_FILE
                 if clients:
                     opts["extractor_args"] = {"youtube": {"player_client": clients}}
 
