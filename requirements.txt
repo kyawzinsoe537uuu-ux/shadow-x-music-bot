@@ -2,3 +2,4 @@ pyrofork
 PyroTgCrypto
 yt-dlp[default]
 Flask
+requests
