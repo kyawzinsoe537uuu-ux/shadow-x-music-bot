@@ -5,6 +5,7 @@ import re
 import tempfile
 import threading
 import time
+import urllib.parse
 
 # Python 3.14 event loop fix for Pyrogram / Pyrofork
 try:
@@ -15,6 +16,7 @@ except RuntimeError:
 from flask import Flask
 from pyrogram import Client, filters
 from pyrogram.types import Message, ReplyKeyboardMarkup, ReplyKeyboardRemove
+import requests
 import yt_dlp
 
 API_ID = int(os.environ.get("API_ID", "21169718"))
@@ -24,6 +26,18 @@ OWNER_ID = int(os.environ.get("OWNER_ID", "8798123736"))
 MAX_FILE_MB = 300
 DATA_FILE = "bot_data.json"
 COOKIE_FILE = "cookies.txt"
+
+PIPED_INSTANCES = [
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://pipedapi.tokhmi.xyz",
+]
+
+INVIDIOUS_INSTANCES = [
+    "https://inv.nadeko.net",
+    "https://invidious.nerdvpn.de",
+    "https://yewtu.be",
+]
 
 app = Client(
     "shadow_x_2gb_bot",
@@ -42,10 +56,16 @@ OWNER_BUTTONS = {
 }
 
 ANSI_ESCAPE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]|\[\d+(?:;\d+)*m")
+YT_ID_RE = re.compile(r"(?:v=|youtu\.be/|shorts/|embed/)([A-Za-z0-9_-]{11})")
 
 
 def clean_error_text(text: str) -> str:
     return " ".join(ANSI_ESCAPE.sub("", text or "").split()).strip()
+
+
+def extract_video_id(text: str):
+    m = YT_ID_RE.search(text or "")
+    return m.group(1) if m else None
 
 
 def today_key() -> str:
@@ -112,6 +132,125 @@ def owner_keyboard():
     )
 
 
+def _download_stream_to_file(url: str, out_path: str):
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/131.0.0.0 Safari/537.36"
+        )
+    }
+    max_bytes = MAX_FILE_MB * 1024 * 1024
+    downloaded = 0
+    with requests.get(url, headers=headers, stream=True, timeout=30) as r:
+        r.raise_for_status()
+        with open(out_path, "wb") as f:
+            for chunk in r.iter_content(chunk_size=65536):
+                if chunk:
+                    downloaded += len(chunk)
+                    if downloaded > max_bytes:
+                        raise ValueError(f"FILE_TOO_LARGE:{downloaded / (1024 * 1024):.1f}")
+                    f.write(chunk)
+    return out_path
+
+
+def _fetch_via_piped(query_or_url: str, out_dir: str):
+    video_id = extract_video_id(query_or_url)
+    for base in PIPED_INSTANCES:
+        try:
+            vid = video_id
+            if not vid:
+                sr = requests.get(
+                    f"{base}/search",
+                    params={"q": query_or_url, "filter": "videos"},
+                    timeout=12,
+                )
+                sr.raise_for_status()
+                items = sr.json().get("items") or []
+                for item in items:
+                    u = item.get("url") or ""
+                    if "/watch?v=" in u:
+                        vid = u.split("v=")[-1].split("&")[0]
+                        break
+            if not vid:
+                continue
+
+            dr = requests.get(f"{base}/streams/{vid}", timeout=12)
+            dr.raise_for_status()
+            data = dr.json()
+            streams = data.get("audioStreams") or []
+            if not streams:
+                continue
+
+            streams.sort(key=lambda s: s.get("bitrate") or 0)
+            chosen = streams[0]
+            for s in streams:
+                if "m4a" in (s.get("mimeType") or "") or (s.get("format") or "").upper() == "M4A":
+                    chosen = s
+                    break
+
+            stream_url = chosen.get("url")
+            if not stream_url:
+                continue
+
+            out_path = os.path.join(out_dir, "song.m4a")
+            _download_stream_to_file(stream_url, out_path)
+            title = data.get("title") or "Unknown Audio"
+            artist = data.get("uploader") or "Unknown Artist"
+            duration = int(data.get("duration") or 0)
+            return out_path, title, artist, duration
+        except Exception as e:
+            if "FILE_TOO_LARGE:" in str(e):
+                raise
+            continue
+    return None
+
+
+def _fetch_via_invidious(query_or_url: str, out_dir: str):
+    video_id = extract_video_id(query_or_url)
+    for base in INVIDIOUS_INSTANCES:
+        try:
+            vid = video_id
+            if not vid:
+                sr = requests.get(
+                    f"{base}/api/v1/search",
+                    params={"q": query_or_url, "type": "video"},
+                    timeout=12,
+                )
+                sr.raise_for_status()
+                items = sr.json() or []
+                if items and isinstance(items, list):
+                    vid = items[0].get("videoId")
+            if not vid:
+                continue
+
+            dr = requests.get(f"{base}/api/v1/videos/{vid}", timeout=12)
+            dr.raise_for_status()
+            data = dr.json()
+            formats = data.get("adaptiveFormats") or []
+            audio_formats = [f for f in formats if (f.get("type") or "").startswith("audio/") and f.get("url")]
+            if not audio_formats:
+                continue
+
+            chosen = audio_formats[0]
+            for f in audio_formats:
+                if "mp4" in (f.get("type") or "") or "m4a" in (f.get("container") or ""):
+                    chosen = f
+                    break
+
+            out_path = os.path.join(out_dir, "song.m4a")
+            _download_stream_to_file(chosen["url"], out_path)
+            title = data.get("title") or "Unknown Audio"
+            artist = data.get("author") or "Unknown Artist"
+            duration = int(data.get("lengthSeconds") or 0)
+            return out_path, title, artist, duration
+        except Exception as e:
+            if "FILE_TOO_LARGE:" in str(e):
+                raise
+            continue
+    return None
+
+
 def _try_download_single(ydl_opts: dict, url_or_target: str, out_dir: str):
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url_or_target, download=True)
@@ -142,12 +281,10 @@ def fetch_audio(query_or_url: str, out_dir: str):
     raw = query_or_url.strip()
     target = raw if raw.startswith(("http://", "https://")) else f"ytsearch1:{raw}"
 
-    # Multiple player clients to bypass "Failed to extract any player response"
     client_sets = [
         ["tv_embedded", "web_safari", "mweb"],
         ["android", "ios"],
         ["tv", "default"],
-        None,
     ]
 
     last_err = None
@@ -159,9 +296,9 @@ def fetch_audio(query_or_url: str, out_dir: str):
             "quiet": True,
             "no_warnings": True,
             "nocolor": True,
-            "socket_timeout": 20,
+            "socket_timeout": 15,
             "retries": 1,
-            "fragment_retries": 2,
+            "fragment_retries": 1,
             "concurrent_fragment_downloads": 8,
             "geo_bypass": True,
             "http_headers": {
@@ -174,8 +311,7 @@ def fetch_audio(query_or_url: str, out_dir: str):
         }
         if os.path.exists(COOKIE_FILE):
             opts["cookiefile"] = COOKIE_FILE
-        if clients:
-            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+        opts["extractor_args"] = {"youtube": {"player_client": clients}}
 
         try:
             result = _try_download_single(opts, target, out_dir)
@@ -185,9 +321,19 @@ def fetch_audio(query_or_url: str, out_dir: str):
             last_err = e
             continue
 
+    # Fallback 1: Piped API
+    piped_res = _fetch_via_piped(raw, out_dir)
+    if piped_res:
+        return piped_res
+
+    # Fallback 2: Invidious API
+    inv_res = _fetch_via_invidious(raw, out_dir)
+    if inv_res:
+        return inv_res
+
     if last_err:
         raise last_err
-    raise yt_dlp.utils.DownloadError("Requested format is not available for any result.")
+    raise yt_dlp.utils.DownloadError("Failed to extract any player response")
 
 
 @app.on_message(filters.command("start"))
@@ -371,22 +517,22 @@ async def process_song_request(message: Message):
             except Exception:
                 pass
 
+        except ValueError as e:
+            if "FILE_TOO_LARGE:" in str(e):
+                sz = str(e).split(":")[-1]
+                msg = f"⚠️ ဖိုင်ဆိုဒ် ({sz} MB) က သတ်မှတ်ထားသော {MAX_FILE_MB} MB limit ထက် ကျော်နေပါသည်။"
+            else:
+                msg = f"❌ အခက်အခဲရှိနေပါသည်:\n{str(e)[:300]}"
+            try:
+                await status.edit_text(msg)
+            except Exception:
+                pass
         except yt_dlp.utils.DownloadError as e:
             err_text = clean_error_text(str(e))
             if "Failed to extract any player response" in err_text:
                 msg = (
-                    "⚠️ YouTube ဘက်က Render Server ကို ခေတ္တပိတ်ထားပါသည်။\n"
-                    "ခဏစောင့်ပြီး ပြန်စမ်းပါ (သို့) GitHub repo ထဲ cookies.txt ထည့်ထားပြီးကြောင်း စစ်ဆေးပါ။"
-                )
-            elif "Requested format is not available" in err_text:
-                msg = (
-                    "⚠️ ဒီသီချင်း/ဇာတ်လမ်းအတွက် format ကို လက်ရှိ မရနိုင်ပါ။\n"
-                    "အခြားနာမည် သို့မဟုတ် link ဖြင့် ထပ်စမ်းကြည့်ပါ။"
-                )
-            elif "HTTP Error 403" in err_text or "Forbidden" in err_text:
-                msg = (
-                    "⚠️ YouTube ဘက်က ဒီ link/သီချင်းကို ခေတ္တပိတ်ထားပါသည် (HTTP 403)။\n"
-                    "အခြားနာမည် (သို့) link ဖြင့် ထပ်စမ်းကြည့်ပါ။"
+                    "⚠️ YouTube၊ Piped နဲ့ Invidious API အားလုံး ခေတ္တပိတ်နေပါသည်။\n"
+                    "ခဏစောင့်ပြီး ပြန်စမ်းကြည့်ပါ။"
                 )
             else:
                 msg = f"❌ ရယူရာတွင် error ဖြစ်ပါသည်:\n{err_text[:300]}"
@@ -396,15 +542,8 @@ async def process_song_request(message: Message):
                 pass
         except Exception as e:
             err_text = clean_error_text(str(e))
-            if "timed out" in err_text.lower() or "connection aborted" in err_text.lower():
-                msg = (
-                    "⚠️ ဖိုင်ကြီးလွန်းခြင်း သို့မဟုတ် connection ကြာခြင်းကြောင့် timeout ဖြစ်သွားပါသည် (အသံဇာတ်လမ်းရှည်များ အချိန်ကြာနိုင်ပါသည်)။\n"
-                    "ခဏစောင့်ပြီး ထပ်စမ်းကြည့်ပါ သို့မဟုတ် အပိုင်းတိုကို စမ်းကြည့်ပါ။"
-                )
-            else:
-                msg = f"❌ အခက်အခဲရှိနေပါသည်:\n{err_text[:300]}"
             try:
-                await status.edit_text(msg)
+                await status.edit_text(f"❌ အခက်အခဲရှိနေပါသည်:\n{err_text[:300]}")
             except Exception:
                 pass
 
