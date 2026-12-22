@@ -141,79 +141,44 @@ def _try_download_single(ydl_opts: dict, url_or_target: str, out_dir: str):
 def _get_search_candidates(raw_query: str):
     if raw_query.startswith(("http://", "https://")):
         return [raw_query]
-
-    search_opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "nocolor": True,
-        "extract_flat": True,
-        "noplaylist": True,
-    }
-    if os.path.exists(COOKIE_FILE):
-        search_opts["cookiefile"] = COOKIE_FILE
-
-    try:
-        with yt_dlp.YoutubeDL(search_opts) as ydl:
-            res = ydl.extract_info(f"ytsearch2:{raw_query}", download=False)
-            entries = (res or {}).get("entries") or []
-            urls = []
-            for e in entries:
-                if not e:
-                    continue
-                u = e.get("url") or e.get("webpage_url")
-                if not u and e.get("id"):
-                    u = f"https://www.youtube.com/watch?v={e['id']}"
-                if u and u not in urls:
-                    urls.append(u)
-            if urls:
-                return urls
-    except Exception:
-        pass
-
     return [f"ytsearch1:{raw_query}"]
 
 
 def fetch_audio(query_or_url: str, out_dir: str):
     raw = query_or_url.strip()
-    candidates = _get_search_candidates(raw)
-    formats = [
-        "bestaudio[ext=m4a]/bestaudio[abr<=96]/bestaudio/best",
-        "worstaudio[ext=m4a]/worstaudio/best",
-    ]
+    target = raw if raw.startswith(("http://", "https://")) else f"ytsearch1:{raw}"
     client_sets = [
         ["tv", "web_safari", "mweb"],
-        ["default", "-web_embedded"],
         None,
     ]
 
     last_err = None
-    for cand in candidates:
-        for clients in client_sets:
-            for fmt in formats:
-                opts = {
-                    "outtmpl": os.path.join(out_dir, "song.%(ext)s"),
-                    "format": fmt,
-                    "noplaylist": True,
-                    "quiet": True,
-                    "no_warnings": True,
-                    "nocolor": True,
-                    "socket_timeout": 60,
-                    "retries": 3,
-                    "concurrent_fragment_downloads": 8,
-                    "geo_bypass": True,
-                }
-                if os.path.exists(COOKIE_FILE):
-                    opts["cookiefile"] = COOKIE_FILE
-                if clients:
-                    opts["extractor_args"] = {"youtube": {"player_client": clients}}
+    for clients in client_sets:
+        opts = {
+            "outtmpl": os.path.join(out_dir, "song.%(ext)s"),
+            "format": "bestaudio[ext=m4a]/bestaudio[abr<=96]/bestaudio/best",
+            "noplaylist": True,
+            "quiet": True,
+            "no_warnings": True,
+            "nocolor": True,
+            "socket_timeout": 20,
+            "retries": 1,
+            "fragment_retries": 2,
+            "concurrent_fragment_downloads": 8,
+            "geo_bypass": True,
+        }
+        if os.path.exists(COOKIE_FILE):
+            opts["cookiefile"] = COOKIE_FILE
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
 
-                try:
-                    result = _try_download_single(opts, cand, out_dir)
-                    if result:
-                        return result
-                except Exception as e:
-                    last_err = e
-                    continue
+        try:
+            result = _try_download_single(opts, target, out_dir)
+            if result:
+                return result
+        except Exception as e:
+            last_err = e
+            continue
 
     if last_err:
         raise last_err
