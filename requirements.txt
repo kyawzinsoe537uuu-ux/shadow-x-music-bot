@@ -1,4 +1,4 @@
 pyrofork
 PyroTgCrypto
-yt-dlp
+yt-dlp[default]
 Flask
