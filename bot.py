@@ -276,11 +276,13 @@ async def ask_broadcast_content(client: Client, message: Message):
 @app.on_message(
     filters.user(OWNER_ID)
     & ~filters.command(["start"])
+    & ~filters.me
+    & ~filters.bot
     & (filters.text | filters.photo | filters.animation | filters.video | filters.audio | filters.voice | filters.document)
 )
 async def handle_owner_message(client: Client, message: Message):
     text = (message.text or "").strip()
-    if text in OWNER_BUTTONS:
+    if text in OWNER_BUTTONS or "ကို အမြန်ရှာဖွေနေပါသည်" in text:
         return
 
     if owner_broadcast_mode.get(OWNER_ID) is True:
@@ -306,17 +308,22 @@ async def handle_owner_message(client: Client, message: Message):
             except Exception:
                 sent_fail += 1
 
-        await status.edit_text(
-            f"✅ ပို့ပြီးပါပြီ!\n• အောင်မြင်: {sent_ok} ယောက်\n• မရောက်: {sent_fail} ယောက်"
-        )
+        try:
+            await status.edit_text(
+                f"✅ ပို့ပြီးပါပြီ!\n• အောင်မြင်: {sent_ok} ယောက်\n• မရောက်: {sent_fail} ယောက်"
+            )
+        except Exception:
+            pass
         return
 
     if text and not text.startswith("/"):
         await process_song_request(message)
 
 
-@app.on_message(filters.text & ~filters.user(OWNER_ID) & ~filters.regex(r"^/"))
+@app.on_message(filters.text & ~filters.user(OWNER_ID) & ~filters.me & ~filters.bot & ~filters.regex(r"^/"))
 async def handle_user_song(client: Client, message: Message):
+    if "ကို အမြန်ရှာဖွေနေပါသည်" in (message.text or ""):
+        return
     await process_song_request(message)
 
 
@@ -332,17 +339,26 @@ async def process_song_request(message: Message):
             loop = asyncio.get_running_loop()
             result = await loop.run_in_executor(None, fetch_audio, query, tmp_dir)
             if not result:
-                await status.edit_text("⚠️ ရှာမတွေ့ပါ။ အခြားနာမည် သို့မဟုတ် link ဖြင့် စမ်းကြည့်ပါ။")
+                try:
+                    await status.edit_text("⚠️ ရှာမတွေ့ပါ။ အခြားနာမည် သို့မဟုတ် link ဖြင့် စမ်းကြည့်ပါ။")
+                except Exception:
+                    pass
                 return
 
             file_path, title, artist, duration = result
             size_mb = os.path.getsize(file_path) / (1024 * 1024)
 
             if size_mb > 1995:
-                await status.edit_text(f"⚠️ ဖိုင်ဆိုဒ် ({size_mb:.1f} MB) က 2 GB limit ထက် ကျော်နေပါသည်။")
+                try:
+                    await status.edit_text(f"⚠️ ဖိုင်ဆိုဒ် ({size_mb:.1f} MB) က 2 GB limit ထက် ကျော်နေပါသည်။")
+                except Exception:
+                    pass
                 return
 
-            await status.edit_text(f"🎧 {title} ({size_mb:.1f} MB) ပို့ပေးနေပါသည်...")
+            try:
+                await status.edit_text(f"🎧 {title} ({size_mb:.1f} MB) ပို့ပေးနေပါသည်...")
+            except Exception:
+                pass
 
             caption = (
                 f"🎵 သီချင်း/ဇာတ်လမ်းနာမည်: {title}\n"
@@ -359,7 +375,10 @@ async def process_song_request(message: Message):
                 performer=artist,
                 duration=duration if duration else None,
             )
-            await status.delete()
+            try:
+                await status.delete()
+            except Exception:
+                pass
 
         except yt_dlp.utils.DownloadError as e:
             err_text = clean_error_text(str(e))
@@ -375,7 +394,10 @@ async def process_song_request(message: Message):
                 )
             else:
                 msg = f"❌ ရယူရာတွင် error ဖြစ်ပါသည်:\n{err_text[:300]}"
-            await status.edit_text(msg)
+            try:
+                await status.edit_text(msg)
+            except Exception:
+                pass
         except Exception as e:
             err_text = clean_error_text(str(e))
             if "timed out" in err_text.lower() or "connection aborted" in err_text.lower():
@@ -385,7 +407,10 @@ async def process_song_request(message: Message):
                 )
             else:
                 msg = f"❌ အခက်အခဲရှိနေပါသည်:\n{err_text[:300]}"
-            await status.edit_text(msg)
+            try:
+                await status.edit_text(msg)
+            except Exception:
+                pass
 
 
 web_app = Flask(__name__)
