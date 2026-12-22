@@ -1,5 +1,4 @@
 pyrofork
-PyroTgCrypto
-yt-dlp[default]
-Flask
-requests
+tgcrypto
+yt-dlp
+flask
