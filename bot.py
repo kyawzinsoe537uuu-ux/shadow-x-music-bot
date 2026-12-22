@@ -15,7 +15,7 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "8349423592:AAHxNiJdEIUIKjBy5N5hvP8Rd3OM
 OWNER_ID = int(os.environ.get("OWNER_ID", 8798123736))
 
 MAX_FILE_SIZE_MB = 300
-USERS_FILE = "users.json"
+STATS_FILE = "stats.json"
 DOWNLOAD_DIR = "downloads"
 os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 
@@ -30,28 +30,98 @@ def run_web():
     port = int(os.environ.get("PORT", 10000))
     web_app.run(host="0.0.0.0", port=port)
 
-# ================= USER MANAGEMENT =================
-def load_users():
-    if os.path.exists(USERS_FILE):
+# ================= STATS & USER MANAGEMENT =================
+def load_stats():
+    today = datetime.now().strftime("%Y-%m-%d")
+    default_data = {
+        "users": [],
+        "total_searches": 0,
+        "daily_date": today,
+        "daily_usage": 0,
+        "daily_users": []
+    }
+    if os.path.exists(STATS_FILE):
         try:
-            with open(USERS_FILE, "r", encoding="utf-8") as f:
-                return set(json.load(f))
+            with open(STATS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("daily_date") != today:
+                data["daily_date"] = today
+                data["daily_usage"] = 0
+                data["daily_users"] = []
+            return data
         except Exception:
-            return set()
-    return set()
+            return default_data
+    return default_data
 
-def save_user(user_id):
-    users = load_users()
-    if user_id not in users:
-        users.add(user_id)
-        with open(USERS_FILE, "w", encoding="utf-8") as f:
-            json.dump(list(users), f)
+def save_stats(data):
+    with open(STATS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
 
-def get_cookie_file():
-    for path in ["cookies.txt", "/etc/secrets/cookies.txt"]:
-        if os.path.exists(path):
-            return path
-    return None
+def record_activity(user_id, is_search=False):
+    data = load_stats()
+    if user_id not in data["users"]:
+        data["users"].append(user_id)
+    if is_search:
+        data["total_searches"] += 1
+        data["daily_usage"] += 1
+        if user_id not in data["daily_users"]:
+            data["daily_users"].append(user_id)
+    save_stats(data)
+
+# ================= NO-COOKIE DOWNLOADER =================
+def download_audio_no_cookie(query, file_prefix):
+    """Cookie မလိုဘဲ YouTube Clients အမျိုးမျိုး + SoundCloud နဲ့ စမ်းဒေါင်းမယ်"""
+    is_url = query.startswith("http://") or query.startswith("https://")
+    
+    # စမ်းသပ်မယ့် နည်းလမ်းများ (တစ်ခုမရရင် နောက်တစ်ခု အလိုအလျောက်ပြောင်းမယ်)
+    attempts = [
+        {"search": query if is_url else f"ytsearch1:{query}", "clients": ["ios"]},
+        {"search": query if is_url else f"ytsearch1:{query}", "clients": ["tv"]},
+        {"search": query if is_url else f"ytsearch1:{query}", "clients": ["android_vr"]},
+        {"search": query if is_url else f"ytsearch1:{query}", "clients": ["mweb"]},
+    ]
+    # Link မဟုတ်ဘဲ နာမည်နဲ့ရှာတာဆိုရင် YouTube အကုန်ပိတ်နေရင် SoundCloud ကနေ ထပ်ရှာမယ်
+    if not is_url:
+        attempts.append({"search": f"scsearch1:{query}", "clients": None})
+
+    last_error = None
+    for attempt in attempts:
+        ydl_opts = {
+            'format': 'bestaudio[ext=m4a]/bestaudio/best',
+            'outtmpl': f'{file_prefix}.%(ext)s',
+            'noplaylist': True,
+            'quiet': True,
+            'no_warnings': True,
+            'geo_bypass': True,
+            'nocheckcertificate': True,
+        }
+        if attempt["clients"]:
+            ydl_opts['extractor_args'] = {
+                'youtube': {
+                    'player_client': attempt["clients"]
+                }
+            }
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(attempt["search"], download=True)
+                if 'entries' in info:
+                    if not info['entries']:
+                        continue
+                    info = info['entries'][0]
+                fname = ydl.prepare_filename(info)
+                if os.path.exists(fname) and os.path.getsize(fname) > 0:
+                    return (
+                        fname,
+                        info.get('title', query),
+                        int(info.get('duration') or 0),
+                        info.get('uploader', 'SHADOW X')
+                    )
+        except Exception as e:
+            last_error = str(e)
+            continue
+
+    raise Exception(last_error or "ရှာမတွေ့ပါ။")
 
 # ================= BOT INIT =================
 app = Client(
@@ -87,7 +157,7 @@ WELCOME_TEXT = (
 # ================= HANDLERS =================
 @app.on_message(filters.command("start") & filters.private)
 async def start_handler(client, message):
-    save_user(message.from_user.id)
+    record_activity(message.from_user.id, is_search=False)
     if message.from_user.id == OWNER_ID:
         await message.reply_text(WELCOME_TEXT, reply_markup=OWNER_KEYBOARD)
     else:
@@ -97,21 +167,27 @@ async def start_handler(client, message):
 async def main_handler(client, message):
     global owner_broadcast_mode
     user_id = message.from_user.id
-    save_user(user_id)
     text = message.text.strip() if message.text else ""
 
     # --- Owner Controls ---
     if user_id == OWNER_ID:
-        if text == "👥 User စာရင်း":
-            users = load_users()
-            today = datetime.now().strftime("%Y-%m-%d")
+        if "User စာရင်း" in text:
+            data = load_stats()
+            today = data["daily_date"]
+            all_ids = data["users"]
+            non_owner_users = [u for u in all_ids if u != OWNER_ID]
+
             await message.reply_text(
                 f"👥 **SHADOW X MUSIC ({today})**\n\n"
-                f"စုစုပေါင်း User (Owner အပါ): **{len(users)}** ယောက်"
+                f"- စုစုပေါင်း User (Owner မပါ): **{len(non_owner_users)}** ယောက်\n"
+                f"- မှတ်တမ်းရှိ စုစုပေါင်း ID: **{len(all_ids)}** ခု\n"
+                f"- ဒီနေ့ (၁ ရက်အတွင်း) အသုံးပြုမှု: **{data['daily_usage']}** ကြိမ်\n"
+                f"- ဒီနေ့ အသုံးပြုခဲ့တဲ့ User: **{len(data['daily_users'])}** ယောက်\n"
+                f"- စုစုပေါင်း ရှာဖွေမှု: **{data['total_searches']}** ကြိမ်"
             )
             return
 
-        elif text == "📢 User တွေဆီ စာပို့ရန်":
+        elif "User တွေဆီ စာပို့ရန်" in text:
             owner_broadcast_mode = True
             await message.reply_text(
                 "📢 Broadcast Mode ဖွင့်လိုက်ပါပြီ။\n"
@@ -120,23 +196,22 @@ async def main_handler(client, message):
             )
             return
 
-        elif text == "✅ ပြီးပါပြီ":
+        elif "ပြီးပါပြီ" in text:
             owner_broadcast_mode = False
             await message.reply_text("✅ Broadcast Mode ပိတ်လိုက်ပါပြီ။")
             return
 
-        elif text == "❌ ပိတ်ရန်":
+        elif "ပိတ်ရန်" in text:
             owner_broadcast_mode = False
             await message.reply_text("❌ Keyboard ပိတ်လိုက်ပါပြီ။ ပြန်ဖွင့်ရန် `/start` နှိပ်ပါ။", reply_markup=ReplyKeyboardRemove())
             return
 
         elif owner_broadcast_mode:
-            users = load_users()
+            data = load_stats()
+            targets = [u for u in data["users"] if u != OWNER_ID]
             sent, failed = 0, 0
-            status = await message.reply_text(f"📤 User {len(users)} ယောက်ဆီ ပို့နေပါတယ်...")
-            for uid in users:
-                if uid == OWNER_ID:
-                    continue
+            status = await message.reply_text(f"📤 User {len(targets)} ယောက်ဆီ ပို့နေပါတယ်...")
+            for uid in targets:
                 try:
                     await message.copy(uid)
                     sent += 1
@@ -150,38 +225,15 @@ async def main_handler(client, message):
     if not text:
         return
 
+    record_activity(user_id, is_search=True)
     status_msg = await message.reply_text(f"🔍 **{text}** ကို ရှာဖွေပြီး ဒေါင်းလုဒ်ဆွဲနေပါတယ်...")
     file_prefix = f"{DOWNLOAD_DIR}/{user_id}_{message.id}"
 
-    ydl_opts = {
-        'format': 'bestaudio[ext=m4a]/bestaudio/best',
-        'outtmpl': f'{file_prefix}.%(ext)s',
-        'noplaylist': True,
-        'quiet': True,
-        'no_warnings': True,
-        'default_search': 'ytsearch1',
-    }
-
-    cookie_file = get_cookie_file()
-    if cookie_file:
-        ydl_opts['cookiefile'] = cookie_file
-
-    def download_audio():
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(text, download=True)
-            if 'entries' in info:
-                if not info['entries']:
-                    return None, None, 0, None
-                info = info['entries'][0]
-            fname = ydl.prepare_filename(info)
-            return fname, info.get('title', text), int(info.get('duration') or 0), info.get('uploader', 'SHADOW X')
-
     filename = None
     try:
-        filename, title, duration, performer = await asyncio.to_thread(download_audio)
-        if not filename or not os.path.exists(filename):
-            await status_msg.edit_text("❌ ရှာမတွေ့ပါဘူး။ နာမည်ပြောင်းပြီး ပြန်ရှာကြည့်ပါ။")
-            return
+        filename, title, duration, performer = await asyncio.to_thread(
+            download_audio_no_cookie, text, file_prefix
+        )
 
         size_mb = os.path.getsize(filename) / (1024 * 1024)
         if size_mb > MAX_FILE_SIZE_MB:
@@ -195,12 +247,12 @@ async def main_handler(client, message):
             title=title,
             performer=performer,
             duration=duration,
-            caption=f"🎵 **{title}**\n🎧 @SHADOW X MUSIC"
+            caption=f"🎵 **{title}**\n🎧 SHADOW X MUSIC"
         )
         await status_msg.delete()
 
     except Exception as e:
-        await status_msg.edit_text(f"⚠️ ရှာမတွေ့ပါ (သို့) YouTube Server ခေတ္တပိတ်နေပါသည်။\n\n`{str(e)[:200]}`")
+        await status_msg.edit_text(f"⚠️ ရှာမတွေ့ပါ (သို့) Server ခေတ္တအခက်အခဲရှိနေပါသည်။\n\n`{str(e)[:200]}`")
     finally:
         if filename and os.path.exists(filename):
             try:
