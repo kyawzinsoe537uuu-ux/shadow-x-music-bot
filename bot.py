@@ -21,6 +21,7 @@ API_ID = int(os.environ.get("API_ID", "21169718"))
 API_HASH = os.environ.get("API_HASH", "ecd5f5f839b83c4262d2a9b4bbbca095")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "8349423592:AAHxNiJdEIUIKjBy5N5hvP8Rd3OMdSDh3LI")
 OWNER_ID = int(os.environ.get("OWNER_ID", "8798123736"))
+MAX_FILE_MB = 300
 DATA_FILE = "bot_data.json"
 
 app = Client(
@@ -172,34 +173,41 @@ def fetch_audio(query_or_url: str, out_dir: str):
     raw = query_or_url.strip()
     candidates = _get_search_candidates(raw)
     formats = [
-        "worstaudio[ext=m4a]/worstaudio/bestaudio[abr<=96]/bestaudio/best",
-        "bestaudio/best",
+        "bestaudio[ext=m4a]/bestaudio[abr<=96]/bestaudio/best",
+        "worstaudio[ext=m4a]/worstaudio/best",
+    ]
+    client_sets = [
+        ["tv", "web_safari", "mweb"],
+        ["default", "-web_embedded"],
         None,
     ]
 
     last_err = None
     for cand in candidates:
-        for fmt in formats:
-            opts = {
-                "outtmpl": os.path.join(out_dir, "song.%(ext)s"),
-                "noplaylist": True,
-                "quiet": True,
-                "no_warnings": True,
-                "nocolor": True,
-                "socket_timeout": 60,
-                "retries": 3,
-                "concurrent_fragment_downloads": 8,
-            }
-            if fmt:
-                opts["format"] = fmt
+        for clients in client_sets:
+            for fmt in formats:
+                opts = {
+                    "outtmpl": os.path.join(out_dir, "song.%(ext)s"),
+                    "format": fmt,
+                    "noplaylist": True,
+                    "quiet": True,
+                    "no_warnings": True,
+                    "nocolor": True,
+                    "socket_timeout": 60,
+                    "retries": 3,
+                    "concurrent_fragment_downloads": 8,
+                    "geo_bypass": True,
+                }
+                if clients:
+                    opts["extractor_args"] = {"youtube": {"player_client": clients}}
 
-            try:
-                result = _try_download_single(opts, cand, out_dir)
-                if result:
-                    return result
-            except Exception as e:
-                last_err = e
-                continue
+                try:
+                    result = _try_download_single(opts, cand, out_dir)
+                    if result:
+                        return result
+                except Exception as e:
+                    last_err = e
+                    continue
 
     if last_err:
         raise last_err
@@ -212,10 +220,10 @@ async def start_cmd(client: Client, message: Message):
     record_user(user_id)
 
     text = (
-        "🎧 𝐒𝐇𝐀𝐃𝐎𝐖 𝐗သီချင်းနဲ့အသံဇာတ်လမ်းများရှာဖွေရေးBot 🎧 (2GB Mode) ကြိုဆိုပါတယ်\n"
+        "🎧 𝐒𝐇𝐀𝐃𝐎𝐖 𝐗သီချင်းနဲ့အသံဇာတ်လမ်းများရှာဖွေရေးBot 🎧 (300MB Mode) ကြိုဆိုပါတယ်\n"
         "📌 အသုံးပြုပုံ:\n"
         "- သီချင်းနာမည် / ဇာတ်လမ်းနာမည် (သို့) YouTube link ကို chat ထဲ တိုက်ရိုက်ပို့ပေးပါ။\n"
-        "- 50 MB ကျော်တဲ့ အသံဇာတ်လမ်းရှည်တွေကိုပါ တစ်ဖိုင်တည်း audio အနေနဲ့ chat ထဲ ပြန်ပို့ပေးပါမည်။\n\n"
+        "- 300 MB အထိရှိတဲ့ အသံဇာတ်လမ်းရှည်တွေကိုပါ တစ်ဖိုင်တည်း audio အနေနဲ့ chat ထဲ ပြန်ပို့ပေးပါမည်။\n\n"
         "ဥပမာ: Shape of You သို့မဟုတ် တာတေ အပိုင်း ၁   Bot ကိုသုံးပေးတဲ့ တစ်ဉီးတစ်ယောက်ချင်းစီကိုအထူးကေျးဇုးတင်ပါတယ်"
     )
 
@@ -348,9 +356,11 @@ async def process_song_request(message: Message):
             file_path, title, artist, duration = result
             size_mb = os.path.getsize(file_path) / (1024 * 1024)
 
-            if size_mb > 1995:
+            if size_mb > MAX_FILE_MB:
                 try:
-                    await status.edit_text(f"⚠️ ဖိုင်ဆိုဒ် ({size_mb:.1f} MB) က 2 GB limit ထက် ကျော်နေပါသည်။")
+                    await status.edit_text(
+                        f"⚠️ ဖိုင်ဆိုဒ် ({size_mb:.1f} MB) က သတ်မှတ်ထားသော {MAX_FILE_MB} MB limit ထက် ကျော်နေပါသည်။"
+                    )
                 except Exception:
                     pass
                 return
@@ -418,7 +428,7 @@ web_app = Flask(__name__)
 
 @web_app.route("/")
 def home():
-    return "SHADOW X 2GB Music Bot is alive", 200
+    return "SHADOW X 300MB Music Bot is alive", 200
 
 
 def run_web():
@@ -428,5 +438,5 @@ def run_web():
 
 if __name__ == "__main__":
     threading.Thread(target=run_web, daemon=True).start()
-    print("SHADOW X 2GB Music Bot is running...")
+    print("SHADOW X 300MB Music Bot is running...")
     app.run()
