@@ -138,17 +138,15 @@ def _try_download_single(ydl_opts: dict, url_or_target: str, out_dir: str):
         return file_path, title, artist, duration
 
 
-def _get_search_candidates(raw_query: str):
-    if raw_query.startswith(("http://", "https://")):
-        return [raw_query]
-    return [f"ytsearch1:{raw_query}"]
-
-
 def fetch_audio(query_or_url: str, out_dir: str):
     raw = query_or_url.strip()
     target = raw if raw.startswith(("http://", "https://")) else f"ytsearch1:{raw}"
+
+    # Multiple player clients to bypass "Failed to extract any player response"
     client_sets = [
-        ["tv", "web_safari", "mweb"],
+        ["tv_embedded", "web_safari", "mweb"],
+        ["android", "ios"],
+        ["tv", "default"],
         None,
     ]
 
@@ -166,6 +164,13 @@ def fetch_audio(query_or_url: str, out_dir: str):
             "fragment_retries": 2,
             "concurrent_fragment_downloads": 8,
             "geo_bypass": True,
+            "http_headers": {
+                "User-Agent": (
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/131.0.0.0 Safari/537.36"
+                )
+            },
         }
         if os.path.exists(COOKIE_FILE):
             opts["cookiefile"] = COOKIE_FILE
@@ -191,11 +196,16 @@ async def start_cmd(client: Client, message: Message):
     record_user(user_id)
 
     text = (
-        "🎧 𝐒𝐇𝐀𝐃𝐎𝐖 𝐗သီချင်းနဲ့အသံဇာတ်လမ်းများရှာဖွေရေးBot 🎧 (300MB Mode) ကြိုဆိုပါတယ်\n"
-        "📌 အသုံးပြုပုံ:\n"
-        "- သီချင်းနာမည် / ဇာတ်လမ်းနာမည် (သို့) YouTube link ကို chat ထဲ တိုက်ရိုက်ပို့ပေးပါ။\n"
-        "- 300 MB အထိရှိတဲ့ အသံဇာတ်လမ်းရှည်တွေကိုပါ တစ်ဖိုင်တည်း audio အနေနဲ့ chat ထဲ ပြန်ပို့ပေးပါမည်။\n\n"
-        "ဥပမာ: Shape of You သို့မဟုတ် တာတေ အပိုင်း ၁   Bot ကိုသုံးပေးတဲ့ တစ်ဉီးတစ်ယောက်ချင်းစီကိုအထူးကေျးဇုးတင်ပါတယ်"
+        "╔══════════════════════════╗\n"
+        "   🎧 𝐒𝐇𝐀𝐃𝐎𝐖 𝐗 𝐌𝐔𝐒𝐈𝐂 & 𝐒𝐓𝐎𝐑𝐘 🎧\n"
+        "╚══════════════════════════╝\n"
+        "⚡ 300MB High-Speed Audio Mode\n\n"
+        "📌 အသုံးပြုနည်း:\n"
+        "▸ သီချင်းနာမည် / ဇာတ်လမ်းနာမည် သို့မဟုတ် YouTube Link ကို ဒီ Chat ထဲ တိုက်ရိုက်ပို့ပေးပါ။\n"
+        "▸ ဖိုင်ဆိုဒ် 300MB အထိရှိတဲ့ အသံဇာတ်လမ်းရှည်တွေကိုပါ တစ်ဖိုင်တည်း Audio အနေနဲ့ တိုက်ရိုက်နားထောင်နိုင်အောင် ပြန်ပို့ပေးပါမယ်။\n\n"
+        "💡 ဥပမာ: Shape of You | တာတေ အပိုင်း ၁\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🖤 Bot ကို အသုံးပြုပေးတဲ့ တစ်ဦးတစ်ယောက်ချင်းစီကို အထူးကျေးဇူးတင်ပါတယ်!"
     )
 
     if user_id == OWNER_ID:
@@ -346,7 +356,7 @@ async def process_song_request(message: Message):
                 f"🎤 သီချင်းဆိုသူ/တင်သူ: {artist}\n"
                 f"⏱️ ကြာချိန်: {format_duration(duration)}\n"
                 f"📦 ဖိုင်ဆိုဒ်: {size_mb:.1f} MB\n\n"
-                f"Bot ကိုသုံးပေးတဲ့ တစ်ဉီးတစ်ယောက်ချင်းစီကိုအထူးကေျးဇုးတင်ပါတယ်"
+                f"🖤 Bot ကို အသုံးပြုပေးတဲ့ တစ်ဦးတစ်ယောက်ချင်းစီကို အထူးကျေးဇူးတင်ပါတယ်!"
             )
 
             await message.reply_audio(
@@ -363,7 +373,12 @@ async def process_song_request(message: Message):
 
         except yt_dlp.utils.DownloadError as e:
             err_text = clean_error_text(str(e))
-            if "Requested format is not available" in err_text:
+            if "Failed to extract any player response" in err_text:
+                msg = (
+                    "⚠️ YouTube ဘက်က Render Server ကို ခေတ္တပိတ်ထားပါသည်။\n"
+                    "ခဏစောင့်ပြီး ပြန်စမ်းပါ (သို့) GitHub repo ထဲ cookies.txt ထည့်ထားပြီးကြောင်း စစ်ဆေးပါ။"
+                )
+            elif "Requested format is not available" in err_text:
                 msg = (
                     "⚠️ ဒီသီချင်း/ဇာတ်လမ်းအတွက် format ကို လက်ရှိ မရနိုင်ပါ။\n"
                     "အခြားနာမည် သို့မဟုတ် link ဖြင့် ထပ်စမ်းကြည့်ပါ။"
